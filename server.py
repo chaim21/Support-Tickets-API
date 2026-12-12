@@ -1,6 +1,8 @@
 from fastapi import FastAPI , HTTPException , Request 
 from pydantic import BaseModel , Field 
 import logging
+from typing import Literal
+import db
 
 app = FastAPI()
 
@@ -10,106 +12,81 @@ async def log_requests(request: Request, call_next):
     logging.info(request.method + " " + request.url.path + " -> " + str(response.status_code))
     return response
 
-class ticket(BaseModel):
-    customer_name: str = Field(min_length=1)
-    title: str = Field(min_length=1)
-    description: str = Field(min_length=5)
-    priority: str
+class TicketCreate(BaseModel):
+    customer_name: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=1, max_length=150)
+    description: str = Field(min_length=1)
+    priority: Literal["LOW", "MEDIUM", "HIGH"]
 
 class Status(BaseModel):
-    status:str
-
-tickets = [{
-    "id": 1,
-    "customer_name": "David",
-    "title": "Internet problem",
-    "description": "No internet connection",
-    "priority": "HIGH",
-    "status": "OPEN"}
-]
+    status:Literal["CLOSED","IN_PROGRESS"]
 
 @app.get("/tickets/summary")
 def get_summary():
-    result = {
-  "total": len(tickets),
-  "open": 0,
-  "in_progress": 0,
-  "closed": 0,}
-    for t in tickets:
-        if t["status"] == "OPEN":
-            result["open"] += 1
-        elif t["status"] == "IN_PROGRESS":
-            result["in_progress"] += 1
-        elif t["status"] == "CLOSED":
-            result["closed"] += 1
-    return result
+    return db.get_summery()
 
 @app.post("/tickets",status_code=201)
-def create_ticket(ticket:ticket):
-    if ticket.priority.upper() not in ["HIGH","LOW","MEDIUM"]:
-        raise HTTPException(status_code=422,detail="invalid priority")
-    new_id = max([i["id"] for i in tickets],default=0) + 1
-    t1 = {"id": new_id,**ticket.model_dump(), "status":"OPEN"}
-    tickets.append(t1)
-    return "created"
+def create_ticket(ticket: TicketCreate):
+    try:
+        t1 = {"customer_name": ticket.customer_name,
+            "title": ticket.title,
+            "description": ticket.description,
+            "priority": ticket.priority,
+            "status": "OPEN"}
+        db.create_ticket(t1)
+        return t1
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=e)
 
 @app.get("/tickets")
 def get_ticket(priority:str | None = None ,status:str | None = None):
-    found = search_ticket(priority,status)
+    found = db.get_tickets(priority,status)
+    if not found:
+        raise HTTPException(status_code=404,detail="not found")
     return found
-
-def search_ticket(priority,status):
-    if priority and status:
-        found = [t for t in tickets if t["priority"] == priority and t["status"] == status]
-        return found
-    if priority:
-        found = [t for t in tickets if t["priority"] == priority]
-        return found
-    if status:
-        found = [t for t in tickets if t["status"] == status]
-        return found
-    return tickets
 
 @app.get("/tickets/{ticket_id}")
 def get_by_id(ticket_id:int):
-    return find_by_id(ticket_id)
-
-def find_by_id(id):
-    found = [t for t in tickets if t["id"] == id]
-    if found:
-        return found
-    raise HTTPException(status_code=404,detail="Ticket not found")
+    found = db.get_ticket_by_id(ticket_id)
+    if not found:
+        raise HTTPException(status_code=404,detail="Ticket not found")
+    return found
+   
 
 @app.patch("/tickets/{ticket_id}/status",status_code=200)
 def upadate_status(ticket_id : int,status:Status):
-    status.status = status.status.upper()
-    if status.status not in ["CLOSED","IN_PROGRESS"]:
-        raise HTTPException(status_code=422,detail="invalid priority")
+    found = db.get_ticket_by_id(ticket_id)
+    if not found:
+        raise HTTPException(status_code=404,detail="Ticket not found")
     
-    found = find_by_id(ticket_id)
-    
-    if status.status == found[0]["status"]:
+    if status.status == found["status"]:
         raise HTTPException(status_code=409)
     
     if status.status == "CLOSED":
-        found[0]["status"] = "CLOSED"
+        db.update_status(new_status=status.status,id=ticket_id,old_status=found["status"])
 
-    if status.status == "IN_PROGRESS":
-        if found[0]["status"] != "OPEN":
+    elif status.status == "IN_PROGRESS":
+        if found["status"] != "OPEN":
             raise HTTPException(status_code=409)
-        found[0]["status"] = "IN_PROGRESS"
-    return found[0]["status"]
+        db.update_status(new_status=status.status,id=ticket_id,old_status=found["status"])
+    return db.get_ticket_by_id(ticket_id)
 
 @app.delete("/tickets/{ticket_id}",status_code=204)
 def delete_ticket(ticket_id:int):
-    found = find_by_id(ticket_id)
-    for i , t in enumerate(tickets):
-        if t["id"] == ticket_id:
-            if t["status"] != "CLOSED":
-                raise HTTPException(status_code=409,detail="cannot delete")
-            tickets.pop(i)
+    found = db.get_ticket_by_id(ticket_id)
+    if not found:
+        raise HTTPException(status_code=404,detail="Ticket not found")
+    if found["status"] != "CLOSED":
+        raise HTTPException(status_code=409,detail="must be a closed ticket")
+    db.delete_ticket(ticket_id)
+    return "Successfully deleted"
 
-
+@app.get("/tickets/{ticket_id}/status")
+def get_history(ticket_id):
+    found = db.get_ticket_by_id(ticket_id)
+    if not found:
+        raise HTTPException(status_code=404,detail="ticket not found")
+    return db.get_history_by_id(ticket_id)
 
     
     
